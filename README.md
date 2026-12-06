@@ -105,8 +105,77 @@ db.session.commit()
 
 ---
 
-## Ключові переваги використання
+## Складні запити: Фільтрація, Сортування та Групування
 
-* **Прив'язка до контексту.** Сесія створюється для кожного запиту і закривається автоматично після його завершення.
-* **Незалежність від СУБД.** Для переходу з SQLite на PostgreSQL або MySQL достатньо змінити рядок `SQLALCHEMY_DATABASE_URI` та встановити відповідний драйвер.
-* **Пагінація.** Вбудований метод `db.paginate()` дозволяє легко розбивати великі результати запитів на сторінки.
+Для побудови складних вибірок використовуються конструкції з модуля `sqlalchemy` (`or_`, `and_`, `func`, `desc`).
+
+### 1. Фільтрація (`where` / `filter_by`)
+```python
+from sqlalchemy import or_, and_, not_
+
+# Проста рівність (filter_by)
+active_users = db.session.execute(
+    db.select(User).filter_by(is_active=True)
+).scalars().all()
+
+# Складні умови: більше, менше, пошук за частиною тексту (where)
+stmt = db.select(User).where(
+    User.id > 10,
+    User.email.like("%@gmail.com"),       # Закінчується на @gmail.com
+    User.username.ilike("%taras%")        # Пошук без урахування регістру
+)
+users = db.session.execute(stmt).scalars().all()
+
+# Логічні оператори: АБО (or_), НЕ (not_), В СПИСКУ (in_)
+stmt = db.select(User).where(
+    or_(User.role == "admin", User.role == "moderator"),
+    not_(User.username == "banned_user"),
+    User.id.in_([1, 5, 10])
+)
+```
+
+### 2. Сортування та Ліміти (`order_by`, `limit`, `offset`)
+```python
+# Сортування за спаданням (.desc()) та зростанням (.asc())
+stmt = (
+    db.select(User)
+    .order_by(User.created_at.desc(), User.username.asc())
+    .limit(10)   # Взяти перші 10 записів
+    .offset(20)  # Пропустити перші 20 (для пагінації)
+)
+latest_users = db.session.execute(stmt).scalars().all()
+```
+
+### 3. Групування та Агрегація (`group_by`, `func`, `having`)
+Використовується для підрахунку статистики (кількість, сума, середнє значення). Зверніть увагу: при вибірці окремих колонок або функцій використовується `.all()` **без** `.scalars()`.
+
+```python
+from sqlalchemy import func
+
+# Підрахунок загальної кількості записів
+total_users = db.session.execute(
+    db.select(func.count(User.id))
+).scalar()
+
+# Групування: скільки користувачів у кожній ролі (наприклад, admin: 2, user: 50)
+stmt = (
+    db.select(User.role, func.count(User.id).label("user_count"))
+    .group_by(User.role)
+    .having(func.count(User.id) > 5)  # Фільтрація вже згрупованих результатів
+)
+
+# Результат повертається у вигляді кортежів: [('user', 50), ('editor', 8)]
+stats = db.session.execute(stmt).all()
+for role, count in stats:
+    print(f"Роль {role}: {count} користувачів")
+```
+
+### 4. Зведення методів для виконання запитів
+
+| Метод виконання | Що повертає | Коли використовувати |
+| :--- | :--- | :--- |
+| `.scalars().all()` | Список об'єктів `[User, User]` | Коли потрібні всі знайдені моделі. |
+| `.scalar_one_or_none()` | Один об'єкт `User` або `None` | Коли очікується 1 запис (видасть помилку, якщо знайдено більше 1). |
+| `.scalars().first()` | Перший об'єкт `User` або `None` | Коли потрібен просто перший результат зі списку. |
+| `.scalar()` | Одне значення (число, рядок) | Для агрегатних функцій (`func.count`, `func.sum`, `func.max`). |
+| `.all()` | Список рядків/кортежів `[('admin', 5)]` | Коли робиться вибірка конкретних полів або групування (`group_by`). |
